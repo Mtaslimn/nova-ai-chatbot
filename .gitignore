@@ -1,0 +1,20 @@
+# Secret keys
+.env
+
+# Virtual environment
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# User data (private)
+users.json
+feedback.json
+chat_history.json
+
+# ChromaDB generated files
+data/
+
+# IDE
+.vscode/
