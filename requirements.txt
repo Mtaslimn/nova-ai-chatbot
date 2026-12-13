@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+jinja2
+openai
+python-dotenv
+python-jose[cryptography]
+bcrypt
+chromadb
+sentence-transformers
+pypdf
+python-multipart

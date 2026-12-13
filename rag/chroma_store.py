@@ -2,7 +2,6 @@ import chromadb
 from sentence_transformers import SentenceTransformer
 import os
 
-
 # ─────────────────────────────────────────
 # EMBEDDING MODEL
 # ─────────────────────────────────────────
@@ -12,10 +11,16 @@ model = SentenceTransformer("all-MiniLM-L6-v2")
 # ─────────────────────────────────────────
 # CHROMA CLIENT
 # ─────────────────────────────────────────
-chroma_client = chromadb.Client()
+chroma_client = chromadb.PersistentClient(
+    path="data/chroma_db"
+)
 
 collection = chroma_client.get_or_create_collection(
     name="nova_docs"
+)
+
+pdf_collection = chroma_client.get_or_create_collection(
+    name="nova_pdf_docs"
 )
 
 
@@ -78,28 +83,145 @@ def create_vector_store():
 
     print(f"✅ Indexed {len(docs)} documents into ChromaDB")
 
+# ─────────────────────────────────────────
+# PDF DOCUMENT STORAGE
+# ─────────────────────────────────────────
+def add_pdf_chunks(username: str, document_id: str, chunks: list):
+    """
+    Store PDF text chunks in ChromaDB for a specific user.
+    """
+
+    # Remove existing chunks if this document is being uploaded again
+    existing = pdf_collection.get(
+        where={
+            "$and": [
+                {"username": username},
+                {"document_id": document_id}
+            ]
+        }
+    )
+
+    if existing["ids"]:
+        pdf_collection.delete(ids=existing["ids"])
+
+    texts = [chunk["text"] for chunk in chunks]
+
+    if not texts:
+        return
+
+    embeddings = model.encode(texts).tolist()
+
+    ids = [
+        f"{username}_{document_id}_{index}"
+        for index in range(len(texts))
+    ]
+
+    metadatas = [
+        {
+            "username": username,
+            "document_id": document_id,
+            "page": chunk["page"],
+            "source": chunk["source"]
+        }
+        for chunk in chunks
+    ]
+
+    pdf_collection.add(
+        ids=ids,
+        documents=texts,
+        embeddings=embeddings,
+        metadatas=metadatas
+    )
+
+    print(f"Indexed {len(texts)} PDF chunks for {username}")
+
+
+def delete_pdf_document(username: str, document_id: str):
+    """
+    Delete a user's PDF chunks from ChromaDB.
+    """
+
+    results = pdf_collection.get(
+        where={
+            "$and": [
+                {"username": username},
+                {"document_id": document_id}
+            ]
+        }
+    )
+
+    if results["ids"]:
+        pdf_collection.delete(ids=results["ids"])
+        return True
+
+    return False
+
 
 # ─────────────────────────────────────────
-# QUERY VECTOR STORE (IMPORTANT FIX)
+# QUERY VECTOR STORE
 # ─────────────────────────────────────────
-def query_vector_store(query: str):
+def query_vector_store(
+    query: str,
+    username: str = None,
+    include_metadata: bool = False
+):
     """
+    Search TXT documents and, when a username is supplied,
+    that user's PDF documents.
+
     Returns:
-        documents (list[str])
-        distances (list[float])
+        documents, distances
+    Or, when include_metadata=True:
+        documents, distances, metadatas
     """
 
-    if collection.count() == 0:
-        return [], []
+    documents = []
+    distances = []
+    metadatas = []
 
     query_embedding = model.encode([query]).tolist()
 
-    results = collection.query(
-        query_embeddings=query_embedding,
-        n_results=min(3, collection.count())
-    )
+    # Search existing TXT documents
+    if collection.count() > 0:
+        txt_results = collection.query(
+            query_embeddings=query_embedding,
+            n_results=min(3, collection.count())
+        )
 
-    documents = results.get("documents", [[]])[0]
-    distances = results.get("distances", [[]])[0]
+        txt_docs = txt_results.get("documents", [[]])[0]
+        txt_distances = txt_results.get("distances", [[]])[0]
+
+        documents.extend(txt_docs)
+        distances.extend(txt_distances)
+        metadatas.extend([{"source": "txt"} for _ in txt_docs])
+
+        # Search only this user's PDF documents
+    if username:
+        pdf_results = pdf_collection.query(
+            query_embeddings=query_embedding,
+            n_results=min(5, pdf_collection.count()),
+            where={"username": username}
+        )
+
+        pdf_docs = pdf_results.get("documents", [[]])[0]
+        pdf_distances = pdf_results.get("distances", [[]])[0]
+        pdf_metadatas = pdf_results.get("metadatas", [[]])[0]
+
+        documents.extend(pdf_docs)
+        distances.extend(pdf_distances)
+        metadatas.extend(pdf_metadatas)
+
+    # Sort results by similarity distance
+    results = sorted(
+        zip(documents, distances, metadatas),
+        key=lambda item: item[1]
+    )[:5]
+
+    documents = [item[0] for item in results]
+    distances = [item[1] for item in results]
+    metadatas = [item[2] for item in results]
+
+    if include_metadata:
+        return documents, distances, metadatas
 
     return documents, distances

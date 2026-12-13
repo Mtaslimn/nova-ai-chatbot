@@ -1,6 +1,7 @@
 import os
 import json
 import bcrypt
+import uuid
 from pathlib import Path
 from datetime import datetime, timedelta
 
@@ -8,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
+from fastapi import UploadFile, File
 from pydantic import BaseModel
 from openai import OpenAI
 from dotenv import load_dotenv
@@ -15,6 +17,12 @@ from jose import jwt, JWTError
 
 from rag.chroma_store import create_vector_store
 from rag.rag_pipeline import build_rag_prompt
+from rag.pdf_processor import process_pdf
+from rag.chroma_store import (
+    add_pdf_chunks,
+    delete_pdf_document,
+    pdf_collection
+)
 
 # ── Config ────────────────────────────────────────────────
 load_dotenv()
@@ -196,22 +204,34 @@ def home(request: Request):
         return RedirectResponse("/login", status_code=302)
     users = load_users()
     email = users.get(user, {}).get("email", "")
-    return templates.TemplateResponse("home.html", {
-        "request": request,
-        "username": user,
-        "email": email
-    })
+    return templates.TemplateResponse(
+        request=request,
+        name="home.html",
+        context={
+            "request": request,
+            "username": user,
+            "email": email
+        }
+    )
 
 @app.get("/pricing", response_class=HTMLResponse)
 def pricing(request: Request):
-    return templates.TemplateResponse("pricing.html", {"request": request})
+    return templates.TemplateResponse(
+        request=request,
+        name="pricing.html",
+        context={"request": request}
+    )
 
 # ── Login ─────────────────────────────────────────────────
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
     if get_current_user(request):
         return RedirectResponse("/home", status_code=302)
-    return templates.TemplateResponse("login.html", {"request": request})
+    return templates.TemplateResponse(
+        request=request,
+        name="login.html",
+        context={}
+    )
 
 @app.post("/login")
 async def login(request: Request):
@@ -235,7 +255,7 @@ async def login(request: Request):
 def register_page(request: Request):
     if get_current_user(request):
         return RedirectResponse("/home", status_code=302)
-    return templates.TemplateResponse("register.html", {"request": request})
+    return templates.TemplateResponse(request = request, name="register.html", context={})
 
 @app.post("/register")
 async def register(request: Request):
@@ -290,11 +310,12 @@ def chatbot_page(request: Request):
     user = get_current_user(request)
     if not user:
         return RedirectResponse("/login", status_code=302)
-    return templates.TemplateResponse("chatbox.html", {"request": request, "username": user})
+    return templates.TemplateResponse(request = request, name = "chatbox.html", context = {"request" : request, "username": user})
 
 
 class ChatRequest(BaseModel):
     message: str
+
 
 
 @app.post("/chat")
@@ -307,9 +328,13 @@ def chat_api(data: ChatRequest, request: Request):
             status_code=401
         )
 
-    # ✅ HYBRID RAG
-    prompt, used_rag, sources = build_rag_prompt(data.message)
+    # STEP 1: Build RAG or general LLM prompt
+    prompt, used_rag, sources = build_rag_prompt(
+        data.message,
+        username=user
+    )
 
+    # STEP 2: First LLM request
     completion = client.chat.completions.create(
         model=LLM_MODEL,
         messages=[
@@ -317,14 +342,173 @@ def chat_api(data: ChatRequest, request: Request):
         ]
     )
 
-    reply = completion.choices[0].message.content
+    reply = completion.choices[0].message.content or ""
 
+    # STEP 3: Check whether document context is insufficient
+    if used_rag and "DOCUMENT_CONTEXT_INSUFFICIENT" in reply.strip():
+
+        print("⚠️ Document context insufficient. Switching to general AI.")
+
+        # STEP 4: Create general AI prompt
+        fallback_prompt = f"""
+You are Nova AI, a helpful and intelligent AI assistant.
+
+The uploaded documents do not contain enough information
+to answer the user's question.
+
+Answer the question using your general knowledge.
+
+Rules:
+- Give a clear and accurate answer.
+- Be helpful and conversational.
+- Do not claim that your answer came from uploaded documents.
+- If you are unsure, say so.
+
+User Question:
+{data.message}
+
+Answer:
+"""
+
+        # STEP 5: Make second LLM request
+        fallback_completion = client.chat.completions.create(
+            model=LLM_MODEL,
+            messages=[
+                {"role": "user", "content": fallback_prompt}
+            ]
+        )
+
+        reply = fallback_completion.choices[0].message.content or ""
+
+        # STEP 6: Update response source
+        used_rag = False
+        sources = []
+
+        print("✅ General AI fallback completed.")
+
+    # STEP 7: Save final answer in chat history
     save_to_history(user, data.message, reply)
 
+    # STEP 8: Return response to frontend
     return JSONResponse({
         "reply": reply,
         "rag_used": used_rag,
         "sources": sources
+    })
+
+
+@app.post("/pdf/upload")
+async def upload_pdf(
+    request: Request,
+    file: UploadFile = File(...)
+):
+    user = get_current_user(request)
+
+    if not user:
+        return JSONResponse(
+            {"error": "Not authenticated"},
+            status_code=401
+        )
+
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        return JSONResponse(
+            {"error": "Only PDF files are allowed"},
+            status_code=400
+        )
+
+    pdf_bytes = await file.read()
+
+    if not pdf_bytes:
+        return JSONResponse(
+            {"error": "Empty PDF file"},
+            status_code=400
+        )
+
+    if len(pdf_bytes) > 10 * 1024 * 1024:
+        return JSONResponse(
+            {"error": "PDF must be smaller than 10 MB"},
+            status_code=413
+        )
+
+    try:
+        chunks = process_pdf(pdf_bytes, file.filename)
+
+        document_id = uuid.uuid4().hex
+
+        add_pdf_chunks(
+            user,
+            document_id,
+            chunks
+        )
+
+        return JSONResponse({
+            "message": "PDF uploaded successfully",
+            "document_id": document_id,
+            "filename": file.filename,
+            "total_chunks": len(chunks)
+        })
+
+    except ValueError as error:
+        return JSONResponse(
+            {"error": str(error)},
+            status_code=400
+        )
+
+@app.get("/pdf/list")
+def list_pdfs(request: Request):
+
+    user = get_current_user(request)
+
+    if not user:
+        return JSONResponse(
+            {"error": "Not authenticated"},
+            status_code=401
+        )
+
+    results = pdf_collection.get(
+        where={"username": user},
+        include=["metadatas"]
+    )
+
+    documents = {}
+
+    for metadata in results.get("metadatas", []):
+
+        document_id = metadata["document_id"]
+
+        documents[document_id] = {
+            "document_id": document_id,
+            "filename": metadata["source"]
+        }
+
+    return JSONResponse({
+        "documents": list(documents.values())
+    })
+
+@app.delete("/pdf/{document_id}")
+def remove_pdf(document_id: str, request: Request):
+
+    user = get_current_user(request)
+
+    if not user:
+        return JSONResponse(
+            {"error": "Not authenticated"},
+            status_code=401
+        )
+
+    deleted = delete_pdf_document(
+        user,
+        document_id
+    )
+
+    if not deleted:
+        return JSONResponse(
+            {"error": "PDF not found"},
+            status_code=404
+        )
+
+    return JSONResponse({
+        "message": "PDF deleted successfully"
     })
 
 
