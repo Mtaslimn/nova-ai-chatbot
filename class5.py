@@ -1,9 +1,11 @@
 import os
 import json
-import bcrypt
+import re
 import uuid
+import time
+import threading
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -13,7 +15,8 @@ from fastapi import UploadFile, File
 from pydantic import BaseModel
 from openai import OpenAI
 from dotenv import load_dotenv
-from jose import jwt, JWTError
+from clerk_backend_api import AuthenticateRequestOptions, authenticate_request
+from supabase import create_client
 
 from rag.chroma_store import create_vector_store
 from rag.rag_pipeline import build_rag_prompt
@@ -27,60 +30,144 @@ from rag.chroma_store import (
 # ── Config ────────────────────────────────────────────────
 load_dotenv()
 
-SECRET_KEY  = "nova-secret-key-change-in-production"
-ALGORITHM   = "HS256"
-COOKIE_NAME = "nova_token"
+CLERK_SECRET_KEY = os.getenv("CLERK_SECRET_KEY", "")
+CLERK_JWT_KEY = os.getenv("CLERK_JWT_KEY", "").replace("\\n", "\n") or None
+CLERK_PUBLISHABLE_KEY = os.getenv("CLERK_PUBLISHABLE_KEY", "")
+CLERK_AUTHORIZED_PARTIES = [value.strip() for value in os.getenv("CLERK_AUTHORIZED_PARTIES", "http://localhost:8000,http://127.0.0.1:8000").split(",") if value.strip()]
+SUPABASE_URL = os.getenv("SUPABASE_URL", "")
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "") or os.getenv("SUPABASE_SECRET_KEY", "")
+SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET", "pdf-files")
 
 HISTORY_FILE  = "chat_history.json"
-USERS_FILE    = "users.json"
 FEEDBACK_FILE = "feedback.json"
+MAX_PDF_BYTES = int(os.getenv("MAX_PDF_BYTES", str(5 * 1024 * 1024)))
+MAX_TOTAL_PDF_BYTES = int(os.getenv("MAX_TOTAL_PDF_BYTES", str(850 * 1024 * 1024)))
+MAX_PDFS_PER_USER = int(os.getenv("MAX_PDFS_PER_USER", "2"))
+MAX_CHAT_REQUESTS_PER_DAY = int(os.getenv("MAX_CHAT_REQUESTS_PER_DAY", "20"))
+MAX_PDF_UPLOADS_PER_DAY = int(os.getenv("MAX_PDF_UPLOADS_PER_DAY", "3"))
+MAX_MESSAGE_CHARS = int(os.getenv("MAX_MESSAGE_CHARS", "1000"))
+MAX_HISTORY_EXCHANGES = max(1, int(os.getenv("MAX_HISTORY_EXCHANGES", "5")))
+MAX_HISTORY_REPLY_CHARS = max(500, int(os.getenv("MAX_HISTORY_REPLY_CHARS", "8000")))
+QUOTA_FILE = "usage.json"
+_quota_lock = threading.Lock()
+_request_times = {}
+_supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY) if SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY else None
 
-# ── Password hashing (direct bcrypt — no passlib) ─────────
-def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password[:72].encode(), bcrypt.gensalt()).decode()
+def check_burst_limit(username: str, action: str, limit: int, window_seconds: int = 60) -> bool:
+    now = time.monotonic()
+    key = (username, action)
+    with _quota_lock:
+        recent = [stamp for stamp in _request_times.get(key, []) if now - stamp < window_seconds]
+        if len(recent) >= limit:
+            _request_times[key] = recent
+            return False
+        recent.append(now)
+        _request_times[key] = recent
+        return True
 
-def verify_password(plain: str, hashed: str) -> bool:
-    return bcrypt.checkpw(plain[:72].encode(), hashed.encode())
+def check_quota(username: str, action: str, limit: int) -> bool:
+    """Atomically consume a small daily per-user allowance."""
+    today = datetime.now().date().isoformat()
+    with _quota_lock:
+        try:
+            data = json.loads(Path(QUOTA_FILE).read_text(encoding="utf-8")) if Path(QUOTA_FILE).exists() else {}
+        except (json.JSONDecodeError, OSError):
+            data = {}
+        entry = data.get(username, {})
+        if entry.get("date") != today:
+            entry = {"date": today}
+        if entry.get(action, 0) >= limit:
+            return False
+        entry[action] = entry.get(action, 0) + 1
+        data[username] = entry
+        Path(QUOTA_FILE).write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return True
 
-# ── JWT helpers ───────────────────────────────────────────
-def create_token(username: str) -> str:
-    payload = {
-        "sub": username,
-        "exp": datetime.utcnow() + timedelta(hours=24)
+def reserve_pdf_storage(username: str, document_id: str, size_bytes: int) -> bool:
+    """Keep a global single-process cap below the Supabase free storage allowance."""
+    with _quota_lock:
+        try:
+            data = json.loads(Path(QUOTA_FILE).read_text(encoding="utf-8")) if Path(QUOTA_FILE).exists() else {}
+        except (json.JSONDecodeError, OSError):
+            data = {}
+        stored = data.get("_pdf_storage", {})
+        if sum(stored.values()) + size_bytes > MAX_TOTAL_PDF_BYTES:
+            return False
+        stored[f"{username}:{document_id}"] = size_bytes
+        data["_pdf_storage"] = stored
+        Path(QUOTA_FILE).write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return True
+
+def release_pdf_storage(username: str, document_id: str):
+    with _quota_lock:
+        try:
+            data = json.loads(Path(QUOTA_FILE).read_text(encoding="utf-8")) if Path(QUOTA_FILE).exists() else {}
+        except (json.JSONDecodeError, OSError):
+            data = {}
+        stored = data.get("_pdf_storage", {})
+        stored.pop(f"{username}:{document_id}", None)
+        data["_pdf_storage"] = stored
+        Path(QUOTA_FILE).write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+def user_pdf_objects(username: str) -> dict:
+    if _supabase is None:
+        return {}
+    stored = _supabase.storage.from_(SUPABASE_BUCKET).list(username, {"limit": MAX_PDFS_PER_USER + 1})
+    return {
+        item.get("name", "").split("--", 1)[0]: item.get("name", "")
+        for item in stored if item.get("name", "")
     }
-    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
-def decode_token(token: str):
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        return payload.get("sub")
-    except JWTError:
-        return None
+def user_pdf_documents(username: str) -> dict:
+    objects = user_pdf_objects(username)
+    indexed = pdf_collection.get(where={"username": username}, include=["metadatas"])
+    names = {metadata.get("document_id", ""): metadata.get("source", "") for metadata in indexed.get("metadatas", []) if metadata}
+    documents = {}
+    for document_id, object_name in objects.items():
+        stored_filename = object_name.split("--", 1)[1] if "--" in object_name else object_name
+        documents[document_id] = names.get(document_id) or stored_filename
+    return documents
 
+def restore_user_pdf_index(username: str):
+    """Rebuild missing local Chroma entries from the user's private object storage."""
+    if _supabase is None:
+        raise RuntimeError("PDF storage is not configured")
+    stored = user_pdf_objects(username)
+    indexed = pdf_collection.get(where={"username": username}, include=["metadatas"])
+    indexed_ids = {metadata.get("document_id") for metadata in indexed.get("metadatas", []) if metadata}
+    for document_id, object_name in stored.items():
+        if not document_id or document_id in indexed_ids:
+            continue
+        pdf_bytes = _supabase.storage.from_(SUPABASE_BUCKET).download(f"{username}/{object_name}")
+        source_name = object_name.split("--", 1)[1] if "--" in object_name else object_name
+        chunks = process_pdf(pdf_bytes, source_name)
+        add_pdf_chunks(username, document_id, chunks)
+
+# ── Clerk authentication ──────────────────────────────────
 # ── Auth helper ───────────────────────────────────────────
 def get_current_user(request: Request):
-    token = request.cookies.get(COOKIE_NAME)
-    if not token:
+    if not CLERK_SECRET_KEY:
         return None
-    return decode_token(token)
+    try:
+        state = authenticate_request(
+            request,
+            AuthenticateRequestOptions(
+                secret_key=CLERK_SECRET_KEY,
+                jwt_key=CLERK_JWT_KEY,
+                authorized_parties=CLERK_AUTHORIZED_PARTIES,
+                accepts_token=["session_token"],
+            ),
+        )
+        if state.is_signed_in:
+            return state.payload.get("sub")
+        reason = getattr(state, "reason", None)
+        if reason:
+            print(f"Clerk rejected request authentication: {getattr(reason, 'name', str(reason))}")
+    except Exception:
+        return None
+    return None
 
 # ── User storage ──────────────────────────────────────────
-def load_users() -> dict:
-    if Path(USERS_FILE).exists():
-        try:
-            with open(USERS_FILE, "r") as f:
-                content = f.read().strip()
-                if not content:
-                    return {}
-                return json.loads(content)
-        except json.JSONDecodeError:
-            return {}
-    return {}
-
-def save_users(users: dict):
-    with open(USERS_FILE, "w") as f:
-        json.dump(users, f, indent=2)
-
 # ── Chat history ──────────────────────────────────────────
 def load_history() -> dict:
 
@@ -113,14 +200,19 @@ def save_to_history(username: str, user_msg: str, bot_reply: str):
     if username not in history:
         history[username] = []
 
+    saved_reply = bot_reply
+    if len(saved_reply) > MAX_HISTORY_REPLY_CHARS:
+        saved_reply = saved_reply[:MAX_HISTORY_REPLY_CHARS].rstrip() + "\n\n[Reply shortened in saved history.]"
+
     history[username].append({
         "user": user_msg,
-        "bot": bot_reply,
+        "bot": saved_reply,
         "timestamp": datetime.now().isoformat()
     })
+    history[username] = history[username][-MAX_HISTORY_EXCHANGES:]
 
-    with open(HISTORY_FILE, "w") as f:
-        json.dump(history, f, indent=2)
+    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+        json.dump(history, f, indent=2, ensure_ascii=False)
 
 
 def default_feedback() -> list:
@@ -177,11 +269,14 @@ app = FastAPI()
 create_vector_store()
 
 templates = Jinja2Templates(directory="templates")
-app.mount("/static", StaticFiles(directory="static"), name="static")
+if Path("static").is_dir():
+    app.mount("/static", StaticFiles(directory="static"), name="static")
 
 client = OpenAI(
     base_url="https://openrouter.ai/api/v1",
-    api_key=os.getenv("OPENROUTER_API_KEY")
+    api_key=os.getenv("OPENROUTER_API_KEY") or "not-configured",
+    timeout=45.0,
+    max_retries=0
 )
 
 LLM_MODEL = os.getenv("LLM_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
@@ -199,28 +294,20 @@ def root(request: Request):
 
 @app.get("/home", response_class=HTMLResponse)
 def home(request: Request):
-    user = get_current_user(request)
-    if not user:
-        return RedirectResponse("/login", status_code=302)
-    users = load_users()
-    email = users.get(user, {}).get("email", "")
     return templates.TemplateResponse(
         request=request,
-        name="home.html",
+        name="workspace.html",
         context={
             "request": request,
-            "username": user,
-            "email": email
+            "username": "Nova user",
+            "email": "",
+            "clerk_publishable_key": CLERK_PUBLISHABLE_KEY
         }
     )
 
 @app.get("/pricing", response_class=HTMLResponse)
 def pricing(request: Request):
-    return templates.TemplateResponse(
-        request=request,
-        name="pricing.html",
-        context={"request": request}
-    )
+    return RedirectResponse("/home", status_code=302)
 
 # ── Login ─────────────────────────────────────────────────
 @app.get("/login", response_class=HTMLResponse)
@@ -229,67 +316,19 @@ def login_page(request: Request):
         return RedirectResponse("/home", status_code=302)
     return templates.TemplateResponse(
         request=request,
-        name="login.html",
-        context={}
+        name="auth.html",
+        context={"clerk_publishable_key": CLERK_PUBLISHABLE_KEY}
     )
-
-@app.post("/login")
-async def login(request: Request):
-    body     = await request.json()
-    username = body.get("username", "").strip()
-    password = body.get("password", "")
-
-    users = load_users()
-    if username not in users:
-        return JSONResponse({"error": "User not found"}, status_code=401)
-    if not verify_password(password, users[username]["password"]):
-        return JSONResponse({"error": "Incorrect password"}, status_code=401)
-
-    token    = create_token(username)
-    response = JSONResponse({"message": "Login successful"})
-    response.set_cookie(key=COOKIE_NAME, value=token, httponly=True, max_age=86400, samesite="lax")
-    return response
 
 # ── Register ──────────────────────────────────────────────
 @app.get("/register", response_class=HTMLResponse)
 def register_page(request: Request):
-    if get_current_user(request):
-        return RedirectResponse("/home", status_code=302)
-    return templates.TemplateResponse(request = request, name="register.html", context={})
-
-@app.post("/register")
-async def register(request: Request):
-    body     = await request.json()
-    username = body.get("username", "").strip()
-    password = body.get("password", "")
-    email    = body.get("email", "").strip()
-
-    if not username or not password or not email:
-        return JSONResponse({"error": "All fields are required"}, status_code=400)
-    if len(password) < 6:
-        return JSONResponse({"error": "Password must be at least 6 characters"}, status_code=400)
-
-    users = load_users()
-    if username in users:
-        return JSONResponse({"error": "Username already taken"}, status_code=400)
-    for u in users.values():
-        if u["email"] == email:
-            return JSONResponse({"error": "Email already registered"}, status_code=400)
-
-    users[username] = {"email": email, "password": hash_password(password)}
-    save_users(users)
-
-    token    = create_token(username)
-    response = JSONResponse({"message": "Account created"})
-    response.set_cookie(key=COOKIE_NAME, value=token, httponly=True, max_age=86400, samesite="lax")
-    return response
+    return RedirectResponse("/login", status_code=302)
 
 # ── Logout ────────────────────────────────────────────────
-@app.get("/logout")
-def logout():
-    response = RedirectResponse("/login", status_code=302)
-    response.delete_cookie(COOKIE_NAME)
-    return response
+@app.get("/logout", response_class=HTMLResponse)
+def logout_page(request: Request):
+    return templates.TemplateResponse(request=request, name="logout.html", context={"clerk_publishable_key": CLERK_PUBLISHABLE_KEY})
 
 # ── Me endpoint — for frontend to get user info ───────────
 @app.get("/me")
@@ -297,9 +336,7 @@ def me(request: Request):
     user = get_current_user(request)
     if not user:
         return JSONResponse({"error": "Not authenticated"}, status_code=401)
-    users = load_users()
-    email = users.get(user, {}).get("email", "")
-    return JSONResponse({"username": user, "email": email})
+    return JSONResponse({"user_id": user})
 
 # ══════════════════════════════════════════════════════════
 # PROTECTED ROUTES
@@ -307,10 +344,7 @@ def me(request: Request):
 
 @app.get("/chatbot", response_class=HTMLResponse)
 def chatbot_page(request: Request):
-    user = get_current_user(request)
-    if not user:
-        return RedirectResponse("/login", status_code=302)
-    return templates.TemplateResponse(request = request, name = "chatbox.html", context = {"request" : request, "username": user})
+    return templates.TemplateResponse(request=request, name="chatbox.html", context={"request": request, "username": "Nova user", "clerk_publishable_key": CLERK_PUBLISHABLE_KEY})
 
 
 class ChatRequest(BaseModel):
@@ -328,13 +362,26 @@ def chat_api(data: ChatRequest, request: Request):
             status_code=401
         )
 
+    message = data.message.strip()
+    if not message or len(message) > MAX_MESSAGE_CHARS:
+        return JSONResponse({"error": f"Message must be between 1 and {MAX_MESSAGE_CHARS} characters."}, status_code=400)
+    if not os.getenv("OPENROUTER_API_KEY"):
+        return JSONResponse({"error": "AI service is not configured. Set OPENROUTER_API_KEY."}, status_code=503)
+    if not check_burst_limit(user, "chat", 5):
+        return JSONResponse({"error": "Please wait a minute before sending more questions."}, status_code=429)
+    if not check_quota(user, "chat", MAX_CHAT_REQUESTS_PER_DAY):
+        return JSONResponse({"error": "Daily chat limit reached. Please try again tomorrow."}, status_code=429)
+
     # STEP 1: Build RAG or general LLM prompt
-    prompt, used_rag, sources = build_rag_prompt(
-        data.message,
-        username=user
-    )
+    try:
+        restore_user_pdf_index(user)
+        prompt, used_rag, sources = build_rag_prompt(message, username=user)
+    except Exception:
+        return JSONResponse({"error": "Could not load your documents. Please try again shortly."}, status_code=503)
 
     # STEP 2: First LLM request
+    if not check_quota(user, "provider_calls", MAX_CHAT_REQUESTS_PER_DAY):
+        return JSONResponse({"error": "Daily AI usage limit reached. Please try again tomorrow."}, status_code=429)
     completion = client.chat.completions.create(
         model=LLM_MODEL,
         messages=[
@@ -365,24 +412,29 @@ Rules:
 - If you are unsure, say so.
 
 User Question:
-{data.message}
+{message}
 
 Answer:
 """
 
         # STEP 5: Make second LLM request
-        fallback_completion = client.chat.completions.create(
-            model=LLM_MODEL,
-            messages=[
-                {"role": "user", "content": fallback_prompt}
-            ]
-        )
+        if not check_quota(user, "provider_calls", MAX_CHAT_REQUESTS_PER_DAY):
+            reply = "Your document did not contain enough information, and today's AI usage limit has been reached. Please try again tomorrow."
+            used_rag = False
+            sources = []
+        else:
+            fallback_completion = client.chat.completions.create(
+                model=LLM_MODEL,
+                messages=[
+                    {"role": "user", "content": fallback_prompt}
+                ]
+            )
 
-        reply = fallback_completion.choices[0].message.content or ""
+            reply = fallback_completion.choices[0].message.content or ""
 
-        # STEP 6: Update response source
-        used_rag = False
-        sources = []
+            # STEP 6: Update response source
+            used_rag = False
+            sources = []
 
         print("✅ General AI fallback completed.")
 
@@ -410,13 +462,19 @@ async def upload_pdf(
             status_code=401
         )
 
+    if _supabase is None:
+        return JSONResponse({"error": "PDF storage is not configured. Add the Supabase storage settings."}, status_code=503)
+
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         return JSONResponse(
             {"error": "Only PDF files are allowed"},
             status_code=400
         )
 
-    pdf_bytes = await file.read()
+    if len(user_pdf_documents(user)) >= MAX_PDFS_PER_USER:
+        return JSONResponse({"error": f"You can store up to {MAX_PDFS_PER_USER} PDFs. Delete one before uploading another."}, status_code=429)
+
+    pdf_bytes = await file.read(MAX_PDF_BYTES + 1)
 
     if not pdf_bytes:
         return JSONResponse(
@@ -424,22 +482,42 @@ async def upload_pdf(
             status_code=400
         )
 
-    if len(pdf_bytes) > 10 * 1024 * 1024:
+    if len(pdf_bytes) > MAX_PDF_BYTES:
         return JSONResponse(
-            {"error": "PDF must be smaller than 10 MB"},
+            {"error": f"PDF must be no larger than {MAX_PDF_BYTES // (1024 * 1024)} MB"},
             status_code=413
         )
 
+    if not check_burst_limit(user, "uploads", 2):
+        return JSONResponse({"error": "Please wait a minute before uploading another PDF."}, status_code=429)
+    if not check_quota(user, "uploads", MAX_PDF_UPLOADS_PER_DAY):
+        return JSONResponse({"error": "Daily PDF upload limit reached. Please try again tomorrow."}, status_code=429)
+
+    document_id = None
+    storage_path = None
+    storage_reserved = False
     try:
         chunks = process_pdf(pdf_bytes, file.filename)
 
         document_id = uuid.uuid4().hex
+        if not reserve_pdf_storage(user, document_id, len(pdf_bytes)):
+            return JSONResponse({"error": "The shared PDF storage limit has been reached. Please try again later."}, status_code=429)
+        storage_reserved = True
 
-        add_pdf_chunks(
-            user,
-            document_id,
-            chunks
+        safe_filename = re.sub(r"[^A-Za-z0-9._-]", "_", Path(file.filename).name)
+        if safe_filename.lower().endswith(".pdf"):
+            safe_filename = safe_filename[:120]
+        else:
+            safe_filename = safe_filename[:116].rstrip("._-") + ".pdf"
+        safe_filename = safe_filename or "document.pdf"
+        object_name = f"{document_id}--{safe_filename}"
+        storage_path = f"{user}/{object_name}"
+        _supabase.storage.from_(SUPABASE_BUCKET).upload(
+            storage_path,
+            pdf_bytes,
+            {"content-type": "application/pdf", "upsert": "false"},
         )
+        add_pdf_chunks(user, document_id, chunks)
 
         return JSONResponse({
             "message": "PDF uploaded successfully",
@@ -449,10 +527,28 @@ async def upload_pdf(
         })
 
     except ValueError as error:
+        cleanup_ok = True
+        if storage_reserved and storage_path:
+            try:
+                _supabase.storage.from_(SUPABASE_BUCKET).remove([storage_path])
+            except Exception:
+                cleanup_ok = False
+        if document_id and storage_reserved and cleanup_ok:
+            release_pdf_storage(user, document_id)
         return JSONResponse(
             {"error": str(error)},
             status_code=400
         )
+    except Exception:
+        cleanup_ok = True
+        if storage_reserved and storage_path:
+            try:
+                _supabase.storage.from_(SUPABASE_BUCKET).remove([storage_path])
+            except Exception:
+                cleanup_ok = False
+        if document_id and storage_reserved and cleanup_ok:
+            release_pdf_storage(user, document_id)
+        return JSONResponse({"error": "The PDF could not be stored or indexed. Please try again."}, status_code=502)
 
 @app.get("/pdf/list")
 def list_pdfs(request: Request):
@@ -465,25 +561,31 @@ def list_pdfs(request: Request):
             status_code=401
         )
 
-    results = pdf_collection.get(
-        where={"username": user},
-        include=["metadatas"]
-    )
+    if _supabase is None:
+        return JSONResponse({"error": "PDF storage is not configured."}, status_code=503)
 
-    documents = {}
-
-    for metadata in results.get("metadatas", []):
-
-        document_id = metadata["document_id"]
-
-        documents[document_id] = {
-            "document_id": document_id,
-            "filename": metadata["source"]
-        }
+    try:
+        documents = user_pdf_documents(user)
+    except Exception:
+        return JSONResponse({"error": "Could not reach the configured Supabase bucket. Check the URL, service role key, and bucket name."}, status_code=502)
 
     return JSONResponse({
-        "documents": list(documents.values())
+        "documents": [{"document_id": document_id, "filename": filename} for document_id, filename in documents.items()]
     })
+
+@app.get("/storage/status")
+def storage_status(request: Request):
+    user = get_current_user(request)
+    if not user:
+        return JSONResponse({"error": "Clerk could not verify this browser session. Confirm the publishable and secret keys belong to the same Clerk instance, then sign in again."}, status_code=401)
+    if _supabase is None:
+        return JSONResponse({"connected": False, "message": "Supabase storage is not configured on the server."})
+    try:
+        # A bucket-scoped list call verifies the URL, credentials, bucket, and access.
+        _supabase.storage.from_(SUPABASE_BUCKET).list(user, {"limit": 1})
+        return JSONResponse({"connected": True, "message": "Connected to PDF storage."})
+    except Exception:
+        return JSONResponse({"connected": False, "message": "Supabase could not access this bucket. Check that it exists and the service role key is correct."}, status_code=502)
 
 @app.delete("/pdf/{document_id}")
 def remove_pdf(document_id: str, request: Request):
@@ -496,16 +598,23 @@ def remove_pdf(document_id: str, request: Request):
             status_code=401
         )
 
-    deleted = delete_pdf_document(
-        user,
-        document_id
-    )
+    if _supabase is None:
+        return JSONResponse({"error": "PDF storage is not configured."}, status_code=503)
 
-    if not deleted:
-        return JSONResponse(
-            {"error": "PDF not found"},
-            status_code=404
-        )
+    if document_id not in user_pdf_documents(user):
+        return JSONResponse({"error": "PDF not found"}, status_code=404)
+
+    try:
+        object_name = user_pdf_objects(user).get(document_id)
+        if not object_name:
+            return JSONResponse({"error": "PDF not found"}, status_code=404)
+        _supabase.storage.from_(SUPABASE_BUCKET).remove([f"{user}/{object_name}"])
+    except Exception:
+        return JSONResponse({"error": "Could not remove the stored PDF."}, status_code=502)
+
+    delete_pdf_document(user, document_id)
+
+    release_pdf_storage(user, document_id)
 
     return JSONResponse({
         "message": "PDF deleted successfully"
@@ -524,7 +633,12 @@ def get_history(request: Request):
 
     history = load_history()
 
-    return JSONResponse(history.get(user, []))
+    recent = history.get(user, [])[-MAX_HISTORY_EXCHANGES:]
+    if len(history.get(user, [])) > MAX_HISTORY_EXCHANGES:
+        history[user] = recent
+        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+            json.dump(history, f, indent=2, ensure_ascii=False)
+    return JSONResponse(recent)
 
 @app.delete("/history")
 def clear_history(request: Request):
@@ -562,7 +676,6 @@ async def post_feedback(request: Request):
     if not text:
         return JSONResponse({"error": "Feedback text required"}, status_code=400)
 
-    users  = load_users()
     colors = [
         "linear-gradient(135deg,#6c63ff,#8b5cf6)",
         "linear-gradient(135deg,#ff6b9d,#f97316)",
@@ -573,7 +686,7 @@ async def post_feedback(request: Request):
     feedback = load_feedback()
     new_entry = {
         "username":  user,
-        "role":      users.get(user, {}).get("email", "Nova User"),
+        "role":      "Nova User",
         "rating":    int(rating),
         "text":      text,
         "avatar":    user[0].upper(),

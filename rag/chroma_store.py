@@ -196,7 +196,7 @@ def query_vector_store(
         metadatas.extend([{"source": "txt"} for _ in txt_docs])
 
         # Search only this user's PDF documents
-    if username:
+    if username and pdf_collection.count() > 0:
         pdf_results = pdf_collection.query(
             query_embeddings=query_embedding,
             n_results=min(5, pdf_collection.count()),

@@ -8,6 +8,7 @@ from pypdf import PdfReader
 
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 150
+MAX_PDF_PAGES = 100
 
 
 # ==========================================
@@ -27,6 +28,9 @@ def extract_pdf_text(pdf_bytes: bytes) -> list:
 
         if reader.is_encrypted:
             raise ValueError("Password-protected PDFs are not supported.")
+
+        if len(reader.pages) > MAX_PDF_PAGES:
+            raise ValueError(f"PDFs are limited to {MAX_PDF_PAGES} pages.")
 
         pages = []
 

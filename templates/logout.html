@@ -1,0 +1,5 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Signing out · Nova</title></head>
+<body data-logout="true" style="font:16px system-ui,sans-serif;background:#0b0d12;color:#e8eaf0;display:grid;place-items:center;min-height:100vh"><p id="logout-status">Signing you out…</p>
+<script>window.NOVA_CLERK_PUBLISHABLE_KEY={{ clerk_publishable_key|tojson }};window.NOVA_CLERK_READY=new Promise(resolve=>window.resolveNovaClerk=resolve);window.NOVA_LOGOUT=true;</script><script src="/static/nova-clerk.js"></script>
+</body></html>

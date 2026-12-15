@@ -1,210 +1,151 @@
-# Nova — AI Chatbot Web Application
+# Nova AI
 
-> A full-stack AI-powered SaaS chatbot built with FastAPI, RAG, and JWT authentication.
+**Ask your PDFs. Get clear answers.**
 
-![Python](https://img.shields.io/badge/Python-3.11-blue?style=flat-square&logo=python)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-green?style=flat-square&logo=fastapi)
-![License](https://img.shields.io/badge/License-MIT-purple?style=flat-square)
+Nova is an AI chat app that lets signed-in users upload PDFs, ask questions about their documents, and get answers grounded in document content. When the PDFs do not contain a useful answer, Nova can fall back to general AI.
 
----
+**Live project:** _Add the deployed URL here after hosting._
+**Source code:** [GitHub repository](https://github.com/Mtaslimn/nova-ai-chatbot)
 
-## What is Nova?
+## What it does
 
-Nova is a full-stack AI chatbot web application that combines **Retrieval Augmented Generation (RAG)** with a general-purpose language model. It answers questions from a custom knowledge base when relevant, and falls back to general AI responses for everything else.
+- **Clerk sign-in:** Users create an account and sign in through Clerk.
+- **Private PDF storage:** Original PDF files are stored in a private Supabase Storage bucket, grouped by Clerk user ID.
+- **Document search:** Nova extracts and chunks PDF text, creates embeddings, and searches the signed-in user's document chunks with ChromaDB.
+- **Grounded answers:** Relevant document content is sent with the user's question to an OpenRouter model.
+- **General AI fallback:** When the PDF context is insufficient, Nova answers using the configured model's general knowledge.
+- **Recent history:** The app retains the latest five question-and-answer exchanges per user.
 
----
+## How it works
 
-## Features
+```text
+Sign in with Clerk
+        ↓
+Upload a PDF ──→ Store original in private Supabase bucket
+        │
+        └────────→ Extract text → Split into chunks → Embed → Save in ChromaDB
 
-- **Hybrid RAG Chatbot** — Uses ChromaDB to search your knowledge base first, falls back to LLM for general questions
-- **JWT Authentication** — Secure login, register, and logout with HTTP-only cookies
-- **User Dashboard** — Home page shows logged-in user info (username, email)
-- **Chat History** — All conversations are saved and viewable on demand
-- **Feedback System** — Users can submit star ratings and written feedback that persists and displays on the homepage
-- **Protected Routes** — Unauthenticated users cannot access the chatbot or dashboard
-- **Dark Glassmorphism UI** — Consistent dark theme across all pages
+Ask Nova a question
+        ↓
+Verify Clerk session → Search that user's PDF chunks
+        ↓
+Build a document-grounded prompt → Ask OpenRouter
+        ↓
+Use general AI fallback if document context is insufficient
+        ↓
+Return the answer → Save the exchange in chat_history.json
+```
 
----
+## Technology
 
-## Tech Stack
-
-| Layer | Technology |
+| Area | Technology |
 |---|---|
-| Backend | Python, FastAPI |
-| Frontend | HTML, CSS, JavaScript |
-| AI Model | OpenRouter API (Llama 3.3 70B) |
-| RAG | ChromaDB + SentenceTransformers |
-| Authentication | JWT (python-jose) + bcrypt |
-| Storage | JSON files |
+| Web app and API | Python, FastAPI, Jinja2 |
+| Browser UI | HTML, CSS, JavaScript |
+| Authentication | Clerk Browser SDK and Clerk Backend SDK |
+| Original PDF files | Supabase Storage |
+| Text extraction | pypdf |
+| Embeddings and vector search | Sentence Transformers, ChromaDB |
+| AI responses | OpenRouter API |
+| Local chat and usage data | JSON files |
+| Hosting configuration | Render Blueprint |
 
----
+## Run locally
 
-## Project Structure
+### Requirements
 
-```
-BCT3/
-├── class5.py              # Main FastAPI application
-├── .env                   # API keys (not uploaded to GitHub)
-├── requirements.txt       # Python dependencies
-│
-├── rag/
-│   ├── chroma_store.py    # ChromaDB vector store setup
-│   └── rag_pipeline.py    # Hybrid RAG prompt builder
-│
-├── data/
-│   ├── faq.txt            # Knowledge base documents
-│   └── notes.txt
-│
-├── templates/
-│   ├── home.html          # Authenticated home dashboard
-│   ├── chatbox.html       # Chatbot interface
-│   ├── login.html         # Login page
-│   ├── register.html      # Register page
-│   └── pricing.html       # Pricing page
-│
-└── static/                # CSS, images, assets
-```
+- Python 3.10 or newer
+- A Clerk application
+- A Supabase project with a private Storage bucket
+- An OpenRouter API key for AI responses
 
----
-
-## Getting Started
-
-### 1. Clone the repository
+### Setup
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/nova-ai-chatbot.git
+git clone https://github.com/Mtaslimn/nova-ai-chatbot.git
 cd nova-ai-chatbot
+python -m venv .venv
 ```
 
-### 2. Create a virtual environment
+Activate the virtual environment, then install packages:
 
 ```bash
-python -m venv venv
-venv\Scripts\activate        # Windows
-source venv/bin/activate     # Mac/Linux
-```
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
 
-### 3. Install dependencies
+# macOS / Linux
+source .venv/bin/activate
 
-```bash
 pip install -r requirements.txt
 ```
 
-### 4. Create your `.env` file
+Copy `.env.example` to `.env` and fill in the credentials. Keep `.env` private; it is ignored by Git.
 
-Create a file named `.env` in the root folder:
-
-```
-OPENROUTER_API_KEY=your_api_key_here
+```env
+OPENROUTER_API_KEY=
 LLM_MODEL=meta-llama/llama-3.3-70b-instruct:free
+
+CLERK_PUBLISHABLE_KEY=
+CLERK_SECRET_KEY=
+CLERK_JWT_KEY=
+CLERK_AUTHORIZED_PARTIES=http://localhost:8000,http://127.0.0.1:8000
+
+SUPABASE_URL=
+SUPABASE_SECRET_KEY=
+SUPABASE_BUCKET=pdf-files
 ```
 
-Get your free API key at [openrouter.ai](https://openrouter.ai)
+For Supabase, use a server-only Secret key or the legacy service-role key. Never put it in browser code or commit it. The app also accepts `SUPABASE_SERVICE_ROLE_KEY` in place of `SUPABASE_SECRET_KEY`.
 
-### 5. Run the server
+Start the server:
 
 ```bash
 uvicorn class5:app --reload
 ```
 
-### 6. Open in browser
+Open [http://localhost:8000](http://localhost:8000).
 
+## Limits and history
+
+- Up to 2 PDFs per user
+- 5 MiB and 100 pages per PDF
+- 3 PDF uploads per day and 2 per minute
+- 20 chat requests per day and 5 per minute
+- 1,000 characters per user message
+- 5 most recent question-and-answer exchanges per user
+- Saved assistant replies are shortened at 8,000 characters
+
+History is currently **per Clerk user**, not divided into named conversations. The five exchanges appear as one continuous recent transcript. Each new exchange removes the oldest one. The local `chat_history.json` file stores it; chat history is not stored in Supabase and is not sent to the AI model as conversation context.
+
+Daily quota counts are stored in `usage.json`. ChromaDB stores vector data in `data/chroma_db`. These local files work for a single app process; they need persistent storage to survive hosting restarts. A multi-instance deployment should move history and quotas to a shared database and use a persistent/shared vector store.
+
+## Deploy on Render
+
+The repository includes a `render.yaml` Blueprint for a Render web service. Connect the GitHub repository to Render and create a Blueprint from it. Add the requested credentials as Render environment variables. Once Render assigns the service URL, set `CLERK_AUTHORIZED_PARTIES` to that exact HTTPS origin and allow the same origin in Clerk.
+
+The included free Render service has an ephemeral filesystem. Chat history, daily quotas, and ChromaDB data can be lost on restarts or deploys; original PDFs in Supabase remain stored. Free Render services do not support persistent disks. Use a persistent database for history and quotas before relying on them in production. See [Render's free service limits](https://render.com/docs/free).
+
+## Project structure
+
+```text
+class5.py                  FastAPI routes and application logic
+rag/
+  chroma_store.py          ChromaDB collections and PDF vector indexing
+  pdf_processor.py         PDF text extraction and chunking
+  rag_pipeline.py          Document retrieval and prompt construction
+static/
+  nova-clerk.js            Clerk browser initialization
+templates/
+  auth.html                Sign-in and sign-up page
+  workspace.html           PDF workspace and upload UI
+  chatbox.html             Nova chat UI
+  clerk_bootstrap.html     Shared Clerk setup and authenticated fetch helper
+  logout.html              Sign-out page
+render.yaml                Render deployment Blueprint
+requirements.txt           Python dependencies
+.env.example               Environment variable template
 ```
-http://localhost:8000
-```
-
----
-
-## How It Works
-
-### Authentication Flow
-```
-Register → Password hashed with bcrypt → Saved to users.json
-Login    → Verify hash → Generate JWT → Set as HTTP-only cookie
-Access   → Every protected route checks the cookie automatically
-Logout   → Cookie deleted → Redirect to login
-```
-
-### RAG Pipeline
-```
-User Message
-     ↓
-Search ChromaDB for relevant documents
-     ↓
-Match found?  → YES → Answer using document context
-              → NO  → Fallback to general LLM response
-     ↓
-Save to chat history
-```
-
----
-
-## Pages
-
-| Route | Description | Auth Required |
-|---|---|---|
-| `/` | Redirects to login or home | No |
-| `/login` | Login page | No |
-| `/register` | Register page | No |
-| `/home` | User dashboard | ✅ Yes |
-| `/chatbot` | AI chat interface | ✅ Yes |
-| `/pricing` | Pricing plans | No |
-| `/logout` | Clears session | No |
-
----
-
-## API Endpoints
-
-| Method | Endpoint | Description |
-|---|---|---|
-| POST | `/login` | Authenticate user |
-| POST | `/register` | Create new account |
-| GET | `/logout` | Clear session cookie |
-| GET | `/me` | Get current user info |
-| POST | `/chat` | Send message to AI |
-| GET | `/history` | Get chat history |
-| DELETE | `/history` | Clear chat history |
-| GET | `/feedback` | Get all feedback |
-| POST | `/feedback` | Submit new feedback |
-
----
-
-## Environment Variables
-
-| Variable | Description |
-|---|---|
-| `OPENROUTER_API_KEY` | Your OpenRouter API key |
-| `LLM_MODEL` | Model to use (default: llama-3.3-70b-instruct:free) |
-
----
-
-## Known Issues & Solutions
-
-| Issue | Solution Applied |
-|---|---|
-| `bcrypt` incompatible with `passlib` | Switched to direct `import bcrypt` |
-| RAG blocking general questions | Built hybrid fallback mode in `rag_pipeline.py` |
-| Empty JSON file crashing server | Added `try/except` + empty content check |
-
----
-
-## Future Improvements
-
-- [ ] Replace JSON storage with SQLite or PostgreSQL
-- [ ] Per-user chat history (currently shared)
-- [ ] PDF/DOCX upload support for RAG knowledge base
-- [ ] Email verification on registration
-- [ ] Admin dashboard for managing users and feedback
-
----
 
 ## License
 
-This project is licensed under the MIT License.
-
----
-
-## Author
-
-**MD. Taslim Khan**  
-Built as part of a full-stack AI development project.
+This project is licensed under the [MIT License](LICENSE).

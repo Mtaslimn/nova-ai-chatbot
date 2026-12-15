@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
+  <title>Workspace · Nova</title>
+  <style>
+    :root{color-scheme:dark;--page:#090909;--panel:rgba(34,25,20,.77);--line:rgba(255,239,228,.18);--white:#fffaf6;--muted:#e0d8d2;--quiet:#c0b5ac;--orange:#d65312;--orange-bright:#f07832}
+    *{box-sizing:border-box}
+    body{position:relative;isolation:isolate;min-height:100vh;margin:0;background:#090909;color:var(--white);font:16px/1.6 "DM Sans",Inter,system-ui,sans-serif}
+    body::before{content:"";position:fixed;z-index:-1;inset:-22%;pointer-events:none;background:radial-gradient(ellipse at 14% 12%,rgba(187,62,14,.28),transparent 38%),radial-gradient(ellipse at 88% 83%,rgba(94,33,12,.26),transparent 39%),radial-gradient(ellipse at 68% 4%,rgba(240,120,50,.1),transparent 29%);filter:blur(40px);animation:ambient 24s ease-in-out infinite alternate}
+    main{max-width:1000px;margin:0 auto;padding:clamp(24px,5vw,56px) clamp(16px,4vw,40px) 72px}
+    header{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:10px 0 26px;border-bottom:1px solid rgba(255,239,228,.14);animation:rise-in 650ms cubic-bezier(.2,.7,.2,1) both}
+    h1,h2{margin:0 0 10px;color:var(--white);font-family:"Manrope",Inter,system-ui,sans-serif;letter-spacing:-.045em}
+    h1{font-size:clamp(2rem,5vw,3.4rem);line-height:1.05;text-shadow:0 8px 40px rgba(215,82,25,.18)}
+    h2{font-size:clamp(1.35rem,3vw,1.8rem)}
+    p{color:var(--muted);line-height:1.7}
+    a,button{font:inherit}
+    a.button,button{display:inline-flex;min-height:46px;align-items:center;justify-content:center;padding:10px 16px;border:1px solid rgba(255,239,228,.20);border-radius:12px;background:rgba(255,255,255,.06);color:var(--white);text-decoration:none;cursor:pointer;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);transition:transform 160ms ease,border-color 160ms ease,background 160ms ease}
+    a.button:hover,button:hover{transform:translateY(-1px);border-color:rgba(255,169,112,.58);background:rgba(191,73,19,.20)}
+    a.primary,button.primary{border-color:#ed7940;background:linear-gradient(135deg,#e36a2b,#a93e0b);box-shadow:inset 0 1px rgba(255,255,255,.18),0 10px 28px rgba(153,54,12,.23);color:#fff}
+    a.primary:hover,button.primary:hover{background:linear-gradient(135deg,#f27c3c,#c34b11)}
+    .card{position:relative;margin-top:24px;padding:clamp(20px,4vw,30px);overflow:hidden;border:1px solid rgba(255,239,228,.17);border-radius:22px;background:linear-gradient(145deg,rgba(43,32,26,.78),rgba(18,16,15,.78));box-shadow:inset 0 1px rgba(255,255,255,.09),0 22px 64px rgba(0,0,0,.28);backdrop-filter:blur(22px) saturate(140%);-webkit-backdrop-filter:blur(22px) saturate(140%);animation:rise-in 700ms cubic-bezier(.2,.7,.2,1) both}
+    .card:nth-of-type(2){animation-delay:90ms}
+    .upload{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:20px 0 8px}
+    input[type=file]{max-width:100%;min-height:46px;padding:8px;border:1px solid rgba(255,239,228,.18);border-radius:12px;background:rgba(0,0,0,.24);color:var(--muted)}
+    input[type=file]::file-selector-button{min-height:30px;margin-right:12px;padding:5px 11px;border:1px solid rgba(255,255,255,.2);border-radius:8px;background:rgba(255,255,255,.1);color:var(--white);cursor:pointer}
+    #pdfList{list-style:none;padding:0;margin:14px 0 0}
+    #pdfList li{display:flex;min-height:52px;align-items:center;justify-content:space-between;gap:12px;padding:10px 4px;border-top:1px solid rgba(255,239,228,.13);color:var(--white)}
+    .muted{font-size:.92rem;color:var(--quiet)}
+    .status{min-height:1.5em;margin:10px 0;color:#f0e8e2}
+    .error{color:#ffaaa8}
+    :focus-visible{outline:3px solid #ffb276;outline-offset:3px}
+    @keyframes ambient{from{transform:translate3d(-1%,-1%,0) scale(1)}to{transform:translate3d(2%,1%,0) scale(1.06)}}
+    @keyframes rise-in{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+    @media(max-width:560px){header{align-items:flex-start;flex-direction:column}header nav{width:100%;flex-wrap:wrap}.upload{align-items:stretch;flex-direction:column}.upload input,.upload button{width:100%}}
+    @media(prefers-reduced-transparency:reduce){.card,a.button,button{backdrop-filter:none;-webkit-backdrop-filter:none}.card{background:#1b1714}}
+    @media(prefers-reduced-motion:reduce){body::before,header,.card{animation:none}a.button,button{transition:none}}
+  </style>
+</head>
+<body data-requires-auth="true">
+<main>
+  <header>
+    <div><h1>Nova workspace</h1><div class="muted">Signed in as <strong id="displayName">Nova user</strong> <span id="displayEmail"></span></div></div>
+    <nav style="display:flex;gap:10px;align-items:center"><a class="button primary" href="/chatbot">Open chat</a><a class="button" href="/logout">Sign out</a></nav>
+  </header>
+  <section class="card">
+    <h2>Your PDFs</h2>
+    <p>Nova searches your PDFs when you ask a question, then uses its AI model if your documents don’t cover it. Up to 2 stored PDFs, 5 MiB and 100 pages each. Daily limits: 3 uploads and 20 chat requests.</p>
+    <form id="pdfForm" class="upload">
+      <input id="pdfFile" type="file" accept="application/pdf,.pdf" required>
+      <button class="primary" type="submit">Upload PDF</button>
+    </form>
+    <p id="storageStatus" class="status" role="status">Checking Supabase connection…</p>
+    <p id="uploadStatus" class="status" role="status"></p>
+    <ul id="pdfList"></ul>
+  </section>
+  <section class="card">
+    <h2>Chat history</h2>
+    <p>The History control keeps your five most recent question and answer exchanges. Older exchanges are removed as new ones are saved.</p>
+    <a class="button" href="/chatbot">Go to chat history</a>
+  </section>
+</main>
+{% include 'clerk_bootstrap.html' %}
+<script>
+  const pdfForm=document.getElementById('pdfForm');
+  const pdfFile=document.getElementById('pdfFile');
+  const uploadStatus=document.getElementById('uploadStatus');
+  const storageStatus=document.getElementById('storageStatus');
+  const pdfList=document.getElementById('pdfList');
+  async function refreshStorageStatus(){
+    try{
+      const response=await window.novaFetch('/storage/status');
+      const data=await response.json();
+      storageStatus.textContent=data.message||data.error||'Could not check storage connection.';
+      storageStatus.className='status'+(data.connected?'':' error');
+    }catch(error){storageStatus.textContent=error.message;storageStatus.className='status error';}
+  }
+  async function refreshPdfs(){
+    try{
+      const response=await window.novaFetch('/pdf/list');
+      const data=await response.json();
+      if(!response.ok) throw new Error(data.error||'Could not load PDFs.');
+      pdfList.replaceChildren();
+      for(const doc of data.documents||[]){
+        const row=document.createElement('li');
+        const name=document.createElement('span'); name.textContent=doc.filename;
+        const remove=document.createElement('button'); remove.textContent='Delete';
+        remove.onclick=async()=>{const result=await window.novaFetch('/pdf/'+encodeURIComponent(doc.document_id),{method:'DELETE'});const body=await result.json();uploadStatus.textContent=body.error||'PDF deleted.';refreshPdfs();};
+        row.append(name,remove);pdfList.append(row);
+      }
+      if(!data.documents?.length){const empty=document.createElement('li');empty.className='muted';empty.textContent='No PDFs uploaded yet.';pdfList.append(empty);}
+    }catch(error){uploadStatus.textContent=error.message;uploadStatus.className='status error';}
+  }
+  pdfForm.addEventListener('submit',async event=>{
+    event.preventDefault(); const file=pdfFile.files[0]; if(!file)return;
+    uploadStatus.className='status';uploadStatus.textContent='Uploading and indexing…';
+    const body=new FormData();body.append('file',file);
+    try{const response=await window.novaFetch('/pdf/upload',{method:'POST',body});const data=await response.json();if(!response.ok)throw new Error(data.error||'Upload failed.');uploadStatus.textContent=`${data.filename} is ready to use.`;pdfForm.reset();await refreshPdfs();}
+    catch(error){uploadStatus.className='status error';uploadStatus.textContent=error.message;}
+  });
+  refreshStorageStatus();
+  refreshPdfs();
+</script>
+</body>
+</html>

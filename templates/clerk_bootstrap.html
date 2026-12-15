@@ -1,0 +1,14 @@
+<script>
+  window.NOVA_CLERK_PUBLISHABLE_KEY = {{ clerk_publishable_key|tojson }};
+  window.NOVA_CLERK_READY = new Promise((resolve) => { window.resolveNovaClerk = resolve; });
+  window.novaFetch = async (url, options = {}) => {
+    const clerk = await window.NOVA_CLERK_READY;
+    if (!clerk?.session) throw new Error('Sign in to continue.');
+    const token = await clerk.session.getToken();
+    const headers = new Headers(options.headers || {});
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    const response = await fetch(url, { ...options, headers });
+    return response;
+  };
+</script>
+<script src="/static/nova-clerk.js"></script>

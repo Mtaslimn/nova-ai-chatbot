@@ -3,8 +3,8 @@ uvicorn[standard]
 jinja2
 openai
 python-dotenv
-python-jose[cryptography]
-bcrypt
+clerk-backend-api
+supabase
 chromadb
 sentence-transformers
 pypdf

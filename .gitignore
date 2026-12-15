@@ -1,17 +1,25 @@
 # Secret keys
 .env
+.env.*
+!.env.example
 
 # Virtual environment
 venv/
+.venv/
+
+# Agents
+.agents/
+skills-lock.json
+.github/modernize/
 
 # Python cache
 __pycache__/
 *.pyc
 
 # User data (private)
-users.json
 feedback.json
 chat_history.json
+usage.json
 
 # ChromaDB generated files
 data/
