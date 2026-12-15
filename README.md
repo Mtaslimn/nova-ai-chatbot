@@ -125,10 +125,15 @@ The repository includes a `render.yaml` Blueprint for a Render web service. Conn
 
 The included free Render service has an ephemeral filesystem. Chat history, daily quotas, and ChromaDB data can be lost on restarts or deploys; original PDFs in Supabase remain stored. Free Render services do not support persistent disks. Use a persistent database for history and quotas before relying on them in production. See [Render's free service limits](https://render.com/docs/free).
 
+## Deploy on Vercel
+
+The `pyproject.toml` configures Vercel to serve the FastAPI application exported as `app` from `class5.py`. Add the credentials from `.env.example` as Vercel environment variables and set `CLERK_AUTHORIZED_PARTIES` to the deployed HTTPS origin. Vercel's filesystem is not persistent, so chat history, daily quotas, and ChromaDB data stored locally may not survive deployments or restarts.
+
 ## Project structure
 
 ```text
 class5.py                  FastAPI routes and application logic
+pyproject.toml             Vercel FastAPI entrypoint
 rag/
   chroma_store.py          ChromaDB collections and PDF vector indexing
   pdf_processor.py         PDF text extraction and chunking
