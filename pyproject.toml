@@ -1,2 +1,20 @@
+[project]
+name = "nova-ai-chatbot"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "jinja2",
+    "openai",
+    "python-dotenv",
+    "clerk-backend-api",
+    "supabase",
+    "chromadb",
+    "sentence-transformers",
+    "pypdf",
+    "python-multipart",
+]
+
 [tool.vercel]
 entrypoint = "class5:app"

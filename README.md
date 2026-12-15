@@ -127,7 +127,7 @@ The included free Render service has an ephemeral filesystem. Chat history, dail
 
 ## Deploy on Vercel
 
-The `pyproject.toml` configures Vercel to serve the FastAPI application exported as `app` from `class5.py`. Add the credentials from `.env.example` as Vercel environment variables and set `CLERK_AUTHORIZED_PARTIES` to the deployed HTTPS origin. Vercel's filesystem is not persistent, so chat history, daily quotas, and ChromaDB data stored locally may not survive deployments or restarts.
+The `pyproject.toml` declares the Python dependencies and configures Vercel to serve the FastAPI application exported as `app` from `class5.py`. Add the credentials from `.env.example` as Vercel environment variables and set `CLERK_AUTHORIZED_PARTIES` to the deployed HTTPS origin. Vercel's filesystem is not persistent, so chat history, daily quotas, and ChromaDB data stored locally may not survive deployments or restarts.
 
 ## Project structure
 
