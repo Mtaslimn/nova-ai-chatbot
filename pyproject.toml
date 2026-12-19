@@ -11,7 +11,6 @@ dependencies = [
     "clerk-backend-api",
     "supabase",
     "chromadb",
-    "sentence-transformers",
     "pypdf",
     "python-multipart",
 ]

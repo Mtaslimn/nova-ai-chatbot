@@ -1,12 +1,5 @@
 import chromadb
-from sentence_transformers import SentenceTransformer
 import os
-
-# ─────────────────────────────────────────
-# EMBEDDING MODEL
-# ─────────────────────────────────────────
-model = SentenceTransformer("all-MiniLM-L6-v2")
-
 
 # ─────────────────────────────────────────
 # CHROMA CLIENT
@@ -72,12 +65,9 @@ def create_vector_store():
         print("⚠️ No documents found in /data")
         return
 
-    embeddings = model.encode(docs).tolist()
-
     for i, doc in enumerate(docs):
         collection.add(
             documents=[doc],
-            embeddings=[embeddings[i]],
             ids=[str(i)]
         )
 
@@ -109,8 +99,6 @@ def add_pdf_chunks(username: str, document_id: str, chunks: list):
     if not texts:
         return
 
-    embeddings = model.encode(texts).tolist()
-
     ids = [
         f"{username}_{document_id}_{index}"
         for index in range(len(texts))
@@ -129,7 +117,6 @@ def add_pdf_chunks(username: str, document_id: str, chunks: list):
     pdf_collection.add(
         ids=ids,
         documents=texts,
-        embeddings=embeddings,
         metadatas=metadatas
     )
 
@@ -179,12 +166,10 @@ def query_vector_store(
     distances = []
     metadatas = []
 
-    query_embedding = model.encode([query]).tolist()
-
     # Search existing TXT documents
     if collection.count() > 0:
         txt_results = collection.query(
-            query_embeddings=query_embedding,
+            query_texts=[query],
             n_results=min(3, collection.count())
         )
 
@@ -198,7 +183,7 @@ def query_vector_store(
         # Search only this user's PDF documents
     if username and pdf_collection.count() > 0:
         pdf_results = pdf_collection.query(
-            query_embeddings=query_embedding,
+            query_texts=[query],
             n_results=min(5, pdf_collection.count()),
             where={"username": username}
         )
