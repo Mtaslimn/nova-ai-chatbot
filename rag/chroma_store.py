@@ -4,9 +4,12 @@ import os
 # ─────────────────────────────────────────
 # CHROMA CLIENT
 # ─────────────────────────────────────────
-chroma_client = chromadb.PersistentClient(
-    path="data/chroma_db"
+CHROMA_DB_PATH = os.getenv(
+    "CHROMA_DB_PATH",
+    "/tmp/chroma_db" if os.getenv("VERCEL") == "1" else "data/chroma_db"
 )
+
+chroma_client = chromadb.PersistentClient(path=CHROMA_DB_PATH)
 
 collection = chroma_client.get_or_create_collection(
     name="nova_docs"
@@ -29,7 +32,6 @@ def load_documents():
     folder = "data"
 
     if not os.path.exists(folder):
-        os.makedirs(folder)
         return docs
 
     for file in os.listdir(folder):

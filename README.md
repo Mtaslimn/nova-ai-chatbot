@@ -127,7 +127,7 @@ The included free Render service has an ephemeral filesystem. Chat history, dail
 
 ## Deploy on Vercel
 
-The `pyproject.toml` declares the Python dependencies and configures Vercel to serve the FastAPI application exported as `app` from `class5.py`. ChromaDB's built-in ONNX embedding function provides the `all-MiniLM-L6-v2` model without the multi-gigabyte PyTorch dependency pulled in by Sentence Transformers. Vercel installs dependencies from `pyproject.toml`; `.gitignore` excludes local files from Git but does not reduce the size of installed packages. Add the credentials from `.env.example` as Vercel environment variables and set `CLERK_AUTHORIZED_PARTIES` to the deployed HTTPS origin. Vercel's filesystem is not persistent, so chat history, daily quotas, and ChromaDB data stored locally may not survive deployments or restarts.
+The `pyproject.toml` declares the Python dependencies and configures Vercel to serve the FastAPI application exported as `app` from `class5.py`. ChromaDB's built-in ONNX embedding function provides the `all-MiniLM-L6-v2` model without the multi-gigabyte PyTorch dependency pulled in by Sentence Transformers. On Vercel, ChromaDB and local JSON state use `/tmp` because the deployed application directory is read-only. Add the credentials from `.env.example` as Vercel environment variables and set `CLERK_AUTHORIZED_PARTIES` to the deployed HTTPS origin. `/tmp` is temporary and isolated to a function instance; ChromaDB indexes, chat history, and daily quotas may disappear on restarts or be unavailable to other instances. Original PDFs in Supabase remain stored.
 
 ## Project structure
 

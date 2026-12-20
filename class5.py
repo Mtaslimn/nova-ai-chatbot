@@ -38,8 +38,9 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "") or os.getenv("SUPABASE_SECRET_KEY", "")
 SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET", "pdf-files")
 
-HISTORY_FILE  = "chat_history.json"
-FEEDBACK_FILE = "feedback.json"
+RUNTIME_DATA_DIR = Path("/tmp") if os.getenv("VERCEL") == "1" else Path(".")
+HISTORY_FILE  = RUNTIME_DATA_DIR / "chat_history.json"
+FEEDBACK_FILE = RUNTIME_DATA_DIR / "feedback.json"
 MAX_PDF_BYTES = int(os.getenv("MAX_PDF_BYTES", str(5 * 1024 * 1024)))
 MAX_TOTAL_PDF_BYTES = int(os.getenv("MAX_TOTAL_PDF_BYTES", str(850 * 1024 * 1024)))
 MAX_PDFS_PER_USER = int(os.getenv("MAX_PDFS_PER_USER", "2"))
@@ -48,7 +49,7 @@ MAX_PDF_UPLOADS_PER_DAY = int(os.getenv("MAX_PDF_UPLOADS_PER_DAY", "3"))
 MAX_MESSAGE_CHARS = int(os.getenv("MAX_MESSAGE_CHARS", "1000"))
 MAX_HISTORY_EXCHANGES = max(1, int(os.getenv("MAX_HISTORY_EXCHANGES", "5")))
 MAX_HISTORY_REPLY_CHARS = max(500, int(os.getenv("MAX_HISTORY_REPLY_CHARS", "8000")))
-QUOTA_FILE = "usage.json"
+QUOTA_FILE = RUNTIME_DATA_DIR / "usage.json"
 _quota_lock = threading.Lock()
 _request_times = {}
 _supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY) if SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY else None
