@@ -33,7 +33,26 @@ load_dotenv()
 CLERK_SECRET_KEY = os.getenv("CLERK_SECRET_KEY", "")
 CLERK_JWT_KEY = os.getenv("CLERK_JWT_KEY", "").replace("\\n", "\n") or None
 CLERK_PUBLISHABLE_KEY = os.getenv("CLERK_PUBLISHABLE_KEY", "")
-CLERK_AUTHORIZED_PARTIES = [value.strip() for value in os.getenv("CLERK_AUTHORIZED_PARTIES", "http://localhost:8000,http://127.0.0.1:8000").split(",") if value.strip()]
+
+def clerk_authorized_parties() -> list[str]:
+    """Build Clerk's exact allowed browser origins, including Vercel deploy URLs."""
+    configured = os.getenv("CLERK_AUTHORIZED_PARTIES")
+    parties = [
+        value.strip().rstrip("/")
+        for value in (configured or "http://localhost:8000,http://127.0.0.1:8000").split(",")
+        if value.strip()
+    ]
+    # Vercel provides hostnames without a scheme. Include both the deployment
+    # hostname and the stable production hostname when they are available.
+    for variable in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+        hostname = os.getenv(variable, "").strip().rstrip("/")
+        if hostname:
+            origin = hostname if "://" in hostname else f"https://{hostname}"
+            if origin not in parties:
+                parties.append(origin)
+    return parties
+
+CLERK_AUTHORIZED_PARTIES = clerk_authorized_parties()
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "") or os.getenv("SUPABASE_SECRET_KEY", "")
 SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET", "pdf-files")

@@ -383,10 +383,6 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message: text })
         });
-        if (response.status === 401) {
-          window.location.href = '/login';
-          return;
-        }
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || `Server error: ${response.status}`);
         removeTyping();
